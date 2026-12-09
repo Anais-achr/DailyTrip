@@ -39,8 +39,10 @@ const initMap = () => {
     map = L.map(mapId.value, { zoomControl: false }).setView([48.8566, 2.3522], 13)
   }
 
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+  // Tuiles OpenStreetMap (gratuites, sans clé) : l'attribution est obligatoire
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
   }).addTo(map)
 }
 
