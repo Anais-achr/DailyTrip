@@ -5,21 +5,30 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
 
 import java.io.*;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 @Service
 public final class AiService {
 
-    private static final String NB_GPU_LAYER = "32";
+    /// Nombre de couches du modèle sur le GPU (0 = CPU uniquement, ex. en hébergement sans GPU)
+    private static final String NB_GPU_LAYER = Objects.requireNonNullElse(System.getenv("DAILYTRIP_GPU_LAYERS"), "32");
+    /// Nombre de threads CPU pour le LLM (non défini = tous les coeurs). Le limiter laisse du CPU au reste de l'API.
+    private static final String NB_THREADS = System.getenv("DAILYTRIP_LLM_THREADS");
+    /// Temps maximum d'une génération : au-delà, le process llama est relancé pour ne pas bloquer les requêtes suivantes
+    private static final long TIMEOUT_SECONDS = Long.parseLong(Objects.requireNonNullElse(System.getenv("DAILYTRIP_AI_TIMEOUT_SECONDS"), "300"));
     private static final boolean DEBUG = false;
-    private Process process;
+    private volatile Process process;
     private ExecutorService logExecutor;
-    private ModelRequestHandler modelRequestHandler;
+    private volatile ModelRequestHandler modelRequestHandler;
 
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -42,13 +51,21 @@ public final class AiService {
             File llama = EnvironmentSetup.LIB_LLAMA_DIR.resolve("llama-cli").toFile();
             File model = EnvironmentSetup.MODEL_DIR.resolve("Llama-3.2-3B-Instruct-Q4_K_M.gguf").toFile();
 
-            ProcessBuilder pb = new ProcessBuilder(
+            List<String> command = new ArrayList<>(List.of(
                     llama.getAbsolutePath(),
                     "-m", model.getAbsolutePath(),
                     "--n-gpu-layers", NB_GPU_LAYER
-            );
+            ));
+            if (NB_THREADS != null) {
+                command.addAll(List.of("--threads", NB_THREADS));
+            }
+            ProcessBuilder pb = new ProcessBuilder(command);
 
             pb.redirectErrorStream(false);
+            // stderr non lu hors DEBUG : on le jette, sinon le buffer du pipe se remplit et llama-cli se bloque
+            if (!DEBUG) {
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+            }
             process = pb.start();
 
             // DEBUG
@@ -82,11 +99,12 @@ public final class AiService {
 
 
         CompletableFuture<String> futureResponse = new CompletableFuture<>();
+        ModelRequestHandler handler = modelRequestHandler;
 
         Thread.startVirtualThread(() -> {
             try {
                 long startClock = System.currentTimeMillis();
-                futureResponse.complete(modelRequestHandler.ask(prompt)); // bloque uniquement dans le handler
+                futureResponse.complete(handler.ask(prompt)); // bloque uniquement dans le handler
                 long end = System.currentTimeMillis();
                 System.out.println("[AiService][Thread " + Thread.currentThread().threadId() + "]-> Réponse obtenue en " + (end - startClock) + " ms");
             } catch (Exception e) {
@@ -95,9 +113,30 @@ public final class AiService {
         });
 
         try {
-            return futureResponse.get();
+            return futureResponse.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            restart(handler);
+            throw new RuntimeException("[AiService] -> Pas de réponse du modèle après " + TIMEOUT_SECONDS + " s, modèle relancé", e);
         } catch (Exception e) {
             throw new RuntimeException("[AiService] -> Erreur durant generateResponse : " + e.getMessage(), e);
+        }
+    }
+
+    /// Relance le process llama si le handler bloqué est toujours celui en service
+    /// (évite de relancer plusieurs fois quand plusieurs requêtes expirent en même temps)
+    private void restart(ModelRequestHandler blockedHandler) {
+        lock.lock();
+        try {
+            if (modelRequestHandler != blockedHandler) {
+                return;
+            }
+            System.out.println("[AiService] -> délai dépassé, relance du modèle");
+            process.destroyForcibly();
+            initialisation();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            lock.unlock();
         }
     }
 
