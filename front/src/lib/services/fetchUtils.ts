@@ -4,7 +4,8 @@ import type { ProgramResponse } from '../models/ProgramResponse'
 import type { ProgramSave } from '../models/ProgramSave'
 import type { Coordinates, SearchParams, FetchResult } from '../models/Search'
 
-const API_BASE_URL = 'http://localhost:8080/api'
+// URL du back : variable VITE_API_URL en prod (Vercel), localhost en dev
+export const API_BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080/api'
 
 export const saveProgram = async (program: ProgramSave, programId?: number | null): Promise<ProgramResponse> => {
   if (programId) {

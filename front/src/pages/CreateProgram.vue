@@ -203,7 +203,8 @@ import {
   saveProgram as saveProgramUtil,
   fetchProgram as fetchProgramUtil,
   getLocationInfo,
-  getAnyActivity
+  getAnyActivity,
+  API_BASE_URL
 } from '../lib/services/fetchUtils'
 import type {SearchParams, Coordinates} from '../lib/models/Search'
 import type {ProgramSave} from '../lib/models/ProgramSave'
@@ -441,7 +442,7 @@ const getTravelTime = async (start: Coordinates, end: Coordinates) => {
   if (!start || !end) {
     return;
   }
-  const url = `http://localhost:8080/api/travel-time?startLatitude=${start.latitude}&startLongitude=${start.longitude}&endLatitude=${end.latitude}&endLongitude=${end.longitude}`
+  const url = `${API_BASE_URL}/travel-time?startLatitude=${start.latitude}&startLongitude=${start.longitude}&endLatitude=${end.latitude}&endLongitude=${end.longitude}`
   const {data} = await axios.get(url)
   return data.time
 }
@@ -468,7 +469,7 @@ const fetchActivityCoordinates = async (activityName: string) => {
   params.append('name', activityName)
   params.append('city', searchZone.value)
   params.append('country', country.value!)
-  const { data } = await axios.get(`http://localhost:8080/api/coordinates/activity?${params.toString()}`)
+  const { data } = await axios.get(`${API_BASE_URL}/coordinates/activity?${params.toString()}`)
   return data
 }
 
@@ -528,7 +529,7 @@ const fetchAIActivitiesData = async (count: number) => {
   params.append('city', searchZone.value)
   params.append('country', country.value!)
 
-  const url = `http://localhost:8080/api/ai/activity?${params.toString()}`
+  const url = `${API_BASE_URL}/ai/activity?${params.toString()}`
   const { data } = await axios.get(url)
   
   return data && Array.isArray(data) ? data : []
@@ -728,7 +729,7 @@ const fetchCompleteAIActivity = async () => {
   params.append('country', country.value!)
   params.append('json', program.activitiesJson)
 
-  const { data } = await axios.get(`http://localhost:8080/api/ai/complet/activity?${params.toString()}`)
+  const { data } = await axios.get(`${API_BASE_URL}/ai/complet/activity?${params.toString()}`)
   return data
 }
 
@@ -775,7 +776,7 @@ const fetchCompleteAIRestaurant = async () => {
   params.append('rayon', distance.value.toString())
   params.append('program', program.activitiesJson)
 
-  const { data } = await axios.get(`http://localhost:8080/api/ai/complet/restaurant?${params.toString()}`)
+  const { data } = await axios.get(`${API_BASE_URL}/ai/complet/restaurant?${params.toString()}`)
   return data
 }
 
