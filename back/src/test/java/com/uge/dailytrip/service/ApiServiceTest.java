@@ -92,7 +92,7 @@ class ApiServiceTest {
     void getCoordinateByNameReturnsLatLon() {
         ReflectionTestUtils.setField(apiService, "openrouteApiKey", "key");
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("geocode/search")))
+        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("pelias/v1/search")))
                 .andRespond(withSuccess("""
                         { "features": [ { "geometry": { "coordinates": [2.35, 48.85] } } ] }
                         """, MediaType.APPLICATION_JSON));
@@ -112,7 +112,7 @@ class ApiServiceTest {
     void getLocationInfoFromCity() {
         ReflectionTestUtils.setField(apiService, "openrouteApiKey", "key");
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("geocode/search")))
+        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("pelias/v1/search")))
                 .andRespond(withSuccess("""
                         { "features": [ { "geometry": { "coordinates": [2.35, 48.85] },
                                           "properties": { "country": "France", "locality": "Paris" } } ] }
@@ -127,7 +127,7 @@ class ApiServiceTest {
     void getLocationInfoFromCoordinates() {
         ReflectionTestUtils.setField(apiService, "openrouteApiKey", "key");
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("geocode/reverse")))
+        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("pelias/v1/reverse")))
                 .andRespond(withSuccess("""
                         { "features": [ { "geometry": { "coordinates": [2.35, 48.85] },
                                           "properties": { "country": "France", "locality": "Paris" } } ] }
@@ -142,7 +142,7 @@ class ApiServiceTest {
     void getLocationFromCoordinatesReturnsCity() {
         ReflectionTestUtils.setField(apiService, "openrouteApiKey", "key");
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
-        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("geocode/reverse")))
+        server.expect(once(), requestTo(org.hamcrest.Matchers.containsString("pelias/v1/reverse")))
                 .andRespond(withSuccess("""
                         { "features": [ { "properties": { "country": "France", "locality": "Paris" } } ] }
                         """, MediaType.APPLICATION_JSON));

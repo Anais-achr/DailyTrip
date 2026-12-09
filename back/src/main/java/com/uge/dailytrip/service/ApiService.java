@@ -89,7 +89,7 @@ public class ApiService {
         try {
             String startCoords = request.start().longitude() + "," + request.start().latitude();
             String endCoords = request.end().longitude() + "," + request.end().latitude();
-            String url = "https://api.openrouteservice.org/v2/directions/foot-walking" +
+            String url = "https://api.heigit.org/openrouteservice/v2/directions/foot-walking" +
                     "?api_key=" + openrouteApiKey +
                     "&start=" + startCoords +
                     "&end=" + endCoords;
@@ -140,7 +140,7 @@ public class ApiService {
                 try {
                     String encodedQuery = URLEncoder.encode(fullQuery, StandardCharsets.UTF_8);
 
-                    String url = "https://api.openrouteservice.org/geocode/search"
+                    String url = "https://api.heigit.org/pelias/v1/search"
                             + "?api_key=" + openrouteApiKey
                             + "&text=" + encodedQuery;
 
@@ -195,14 +195,14 @@ public class ApiService {
 
             // Si on a des coordonnées
             if (latitude != null && longitude != null) {
-                url = "https://api.openrouteservice.org/geocode/reverse"
+                url = "https://api.heigit.org/pelias/v1/reverse"
                         + "?api_key=" + openrouteApiKey
                         + "&point.lat=" + latitude
                         + "&point.lon=" + longitude;
             }
             // Sinon, on utilise le nom de la ville
             else if (city != null && !city.trim().isEmpty()) {
-                url = "https://api.openrouteservice.org/geocode/search"
+                url = "https://api.heigit.org/pelias/v1/search"
                         + "?api_key=" + openrouteApiKey
                         + "&text=" + city.replace(" ", "%20");
             } else {
@@ -260,7 +260,7 @@ public class ApiService {
 
         try {
             String url = String.format(
-                    "https://api.openrouteservice.org/geocode/reverse?api_key=%s&point.lat=%f&point.lon=%f",
+                    "https://api.heigit.org/pelias/v1/reverse?api_key=%s&point.lat=%f&point.lon=%f",
                     openrouteApiKey, latitude, longitude
             );
 
