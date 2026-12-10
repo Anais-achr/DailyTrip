@@ -1,143 +1,160 @@
 package com.uge.dailytrip.service;
 
 import com.uge.dailytrip.util.EnvironmentSetup;
-import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
 
-import java.io.*;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
+/// /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// ///
+///     Service qui interroge le LLM (Llama 3.2 3B) en local
+/// /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// ///
+///
+/// Pour chaque question, on lance le programme llama-cli en mode "single-turn" :
+/// il charge le modèle, répond à UNE question, puis s'arrête.
+///
+/// Pourquoi ne pas garder un seul llama-cli ouvert en mode conversation ?
+/// - on ne savait pas où s'arrêtait une réponse (on coupait à la première ligne vide,
+///   donc la fin d'une réponse était lue par la requête suivante : réponses décalées) ;
+/// - la conversation gardait l'historique de toutes les questions : le modèle relisait
+///   un contexte de plus en plus long, devenait plus lent, et était influencé par les
+///   questions des autres utilisateurs.
+/// Recharger le modèle coûte peu : le fichier reste en cache mémoire du système après
+/// le premier chargement.
 @Service
 public final class AiService {
 
+    private static final String MODEL_FILE = "Llama-3.2-3B-Instruct-Q4_K_M.gguf";
     /// Nombre de couches du modèle sur le GPU (0 = CPU uniquement, ex. en hébergement sans GPU)
     private static final String NB_GPU_LAYER = Objects.requireNonNullElse(System.getenv("DAILYTRIP_GPU_LAYERS"), "32");
     /// Nombre de threads CPU pour le LLM (non défini = tous les coeurs). Le limiter laisse du CPU au reste de l'API.
     private static final String NB_THREADS = System.getenv("DAILYTRIP_LLM_THREADS");
-    /// Temps maximum d'une génération : au-delà, le process llama est relancé pour ne pas bloquer les requêtes suivantes
+    /// Temps maximum d'une génération : au-delà, llama-cli est arrêté et la requête renvoie une erreur
     private static final long TIMEOUT_SECONDS = Long.parseLong(Objects.requireNonNullElse(System.getenv("DAILYTRIP_AI_TIMEOUT_SECONDS"), "300"));
-    private static final boolean DEBUG = false;
-    private volatile Process process;
-    private ExecutorService logExecutor;
-    private volatile ModelRequestHandler modelRequestHandler;
+    /// Marqueur écrit par llama-cli à la fin de sa réponse
+    private static final String END_OF_TEXT = "[end of text]";
 
-    private final ReentrantLock lock = new ReentrantLock();
+    /// Une seule génération à la fois : le modèle utilise déjà tous les coeurs alloués,
+    /// en lancer plusieurs en parallèle les ralentirait toutes. Les autres requêtes attendent leur tour
+    /// (fair = true : premier arrivé, premier servi).
+    private final Semaphore oneAtATime = new Semaphore(1, true);
 
-    public AiService() {
-        super();
-        lock.lock();
-        try {
-            initialisation();
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    private void initialisation() throws IOException {
-        lock.lock();
-        try {
-            // Création du process
-            File llama = EnvironmentSetup.LIB_LLAMA_DIR.resolve("llama-cli").toFile();
-            File model = EnvironmentSetup.MODEL_DIR.resolve("Llama-3.2-3B-Instruct-Q4_K_M.gguf").toFile();
-
-            List<String> command = new ArrayList<>(List.of(
-                    llama.getAbsolutePath(),
-                    "-m", model.getAbsolutePath(),
-                    "--n-gpu-layers", NB_GPU_LAYER
-            ));
-            if (NB_THREADS != null) {
-                command.addAll(List.of("--threads", NB_THREADS));
-            }
-            ProcessBuilder pb = new ProcessBuilder(command);
-
-            pb.redirectErrorStream(false);
-            // stderr non lu hors DEBUG : on le jette, sinon le buffer du pipe se remplit et llama-cli se bloque
-            if (!DEBUG) {
-                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
-            }
-            process = pb.start();
-
-            // DEBUG
-            // Thread pour afficher les logs stderr
-            if (DEBUG) {
-                logExecutor = Executors.newSingleThreadExecutor();
-                logExecutor.submit(() -> {
-                    try (BufferedReader errReader = new BufferedReader(
-                            new InputStreamReader(process.getErrorStream()))) {
-                        String line;
-                        while ((line = errReader.readLine()) != null) {
-                            System.out.println("[DEBUG-IA] " + line);
-                        }
-                    } catch (IOException e) {
-                        System.err.println("[DEBUG-IA-ERROR] Error reading stderr: " + e.getMessage());
-                    }
-                });
-            }
-            System.out.println("[AiService] -> initialisation donne");
-            modelRequestHandler = new ModelRequestHandler(process);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    /// pas de lock pour avoir plusieurs requête
+    /// Pose une question au modèle et renvoie sa réponse (texte brut)
     public String generateResponse(String prompt) {
         Objects.requireNonNull(prompt);
-
-        System.out.print("[AiService] -> Nouveau thread de requête Ai.");
-
-
-        CompletableFuture<String> futureResponse = new CompletableFuture<>();
-        ModelRequestHandler handler = modelRequestHandler;
-
-        Thread.startVirtualThread(() -> {
-            try {
-                long startClock = System.currentTimeMillis();
-                futureResponse.complete(handler.ask(prompt)); // bloque uniquement dans le handler
-                long end = System.currentTimeMillis();
-                System.out.println("[AiService][Thread " + Thread.currentThread().threadId() + "]-> Réponse obtenue en " + (end - startClock) + " ms");
-            } catch (Exception e) {
-                futureResponse.completeExceptionally(e);
-            }
-        });
+        System.out.println("[AiService] -> Nouvelle requête IA");
 
         try {
-            return futureResponse.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            restart(handler);
-            throw new RuntimeException("[AiService] -> Pas de réponse du modèle après " + TIMEOUT_SECONDS + " s, modèle relancé", e);
-        } catch (Exception e) {
-            throw new RuntimeException("[AiService] -> Erreur durant generateResponse : " + e.getMessage(), e);
+            oneAtATime.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("[AiService] -> Requête interrompue", e);
+        }
+        try {
+            long start = System.currentTimeMillis();
+            String answer = extractAnswer(runLlama(prompt), prompt);
+            System.out.println("[AiService] -> Réponse obtenue en " + (System.currentTimeMillis() - start) + " ms");
+            return answer;
+        } finally {
+            oneAtATime.release();
         }
     }
 
-    /// Relance le process llama si le handler bloqué est toujours celui en service
-    /// (évite de relancer plusieurs fois quand plusieurs requêtes expirent en même temps)
-    private void restart(ModelRequestHandler blockedHandler) {
-        lock.lock();
-        try {
-            if (modelRequestHandler != blockedHandler) {
-                return;
-            }
-            System.out.println("[AiService] -> délai dépassé, relance du modèle");
-            process.destroyForcibly();
-            initialisation();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        } finally {
-            lock.unlock();
+    /// Lance llama-cli pour une question et renvoie tout ce qu'il a écrit sur sa sortie standard
+    private static String runLlama(String prompt) {
+        File llama = EnvironmentSetup.LIB_LLAMA_DIR.resolve("llama-cli").toFile();
+        File model = EnvironmentSetup.MODEL_DIR.resolve(MODEL_FILE).toFile();
+
+        List<String> command = new ArrayList<>(List.of(
+                llama.getAbsolutePath(),
+                "-m", model.getAbsolutePath(),
+                "--n-gpu-layers", NB_GPU_LAYER,
+                "--single-turn",   // une seule question puis on quitte
+                "--simple-io",     // sortie simple, adaptée à un programme qui la lit (pas un terminal)
+                "-p", prompt
+        ));
+        if (NB_THREADS != null) {
+            command.addAll(List.of("--threads", NB_THREADS));
         }
+
+        ProcessBuilder pb = new ProcessBuilder(command);
+        // stderr (messages techniques de chargement) : on le jette, sinon le buffer du pipe
+        // se remplit et llama-cli se bloque en attendant qu'on le lise
+        pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+
+        Process process;
+        try {
+            process = pb.start();
+        } catch (IOException e) {
+            throw new RuntimeException("[AiService] -> Impossible de lancer llama-cli : " + e.getMessage(), e);
+        }
+
+        try {
+            process.getOutputStream().close(); // on n'écrit rien sur son entrée : la question est dans -p
+            // On lit la sortie dans un autre thread, pour pouvoir attendre avec un délai maximum
+            CompletableFuture<String> output = CompletableFuture.supplyAsync(() -> readAll(process.getInputStream()));
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                throw new RuntimeException("[AiService] -> Pas de réponse du modèle après " + TIMEOUT_SECONDS + " s");
+            }
+            return output.get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("[AiService] -> Requête interrompue", e);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("[AiService] -> Erreur durant la génération : " + e.getMessage(), e);
+        } finally {
+            process.destroyForcibly(); // ne fait rien si le process est déjà terminé
+        }
+    }
+
+    private static String readAll(InputStream in) {
+        try (in) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /// Extrait la réponse du modèle de la sortie de llama-cli, qui ressemble à :
+    /// <pre>
+    /// user
+    ///
+    /// {la question}assistant
+    ///
+    /// {la réponse} [end of text]
+    /// </pre>
+    static String extractAnswer(String output, String prompt) {
+        Objects.requireNonNull(output);
+        Objects.requireNonNull(prompt);
+
+        String answer = output;
+        // On garde ce qui suit la question répétée par llama-cli...
+        int promptIndex = answer.lastIndexOf(prompt);
+        if (promptIndex >= 0) {
+            answer = answer.substring(promptIndex + prompt.length());
+        }
+        // ...puis ce qui suit le mot "assistant" (le rôle du modèle dans la conversation)
+        String trimmed = answer.stripLeading();
+        if (trimmed.startsWith("assistant")) {
+            answer = trimmed.substring("assistant".length());
+        }
+        // ...et on retire le marqueur de fin
+        int end = answer.lastIndexOf(END_OF_TEXT);
+        if (end >= 0) {
+            answer = answer.substring(0, end);
+        }
+        return answer.strip();
     }
 
     /// permet de nettoyer une génération par l'ia du style [{...},{...}] pour n'avoir que le JSON
@@ -164,17 +181,5 @@ public final class AiService {
             return m.group(0).trim(); // garde les accolades
         }
         return "";
-    }
-
-
-    @PreDestroy
-    public void close() {
-        if (process != null) {
-            process.destroy();
-        }
-        if (logExecutor != null) {
-            logExecutor.shutdown();
-        }
-        System.out.println("[AiService] -> fermeture terminé");
     }
 }
