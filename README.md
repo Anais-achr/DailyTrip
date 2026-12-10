@@ -1,38 +1,56 @@
-# Projet
-Le projet vise à concevoir une application qui simplifie la découverte et l’organisation de journées complètes, en combinant restaurants, activités locales et divertissements. L’idée est de fournir un outil intuitif qui aide l’utilisateur à planifier et compléter ses journées de vacances en fonction de ses envies, de sa localisation et de ses contraintes, tout en lui proposant des suggestions intelligentes et personnalisées. 
-L’élément central de notre projet, c’est la création de programmes personnalisés : cette fonctionnalité permet à chacun de composer sa journée, en conciliant envies, contraintes et découvertes locales. Grâce à cette fonctionnalité, notre application transforme la planification en une expérience simple et intelligente.
+# DailyTrip
 
-# Listes des fonctionnalités 
-1. Trouver des restaurants
-L’utilisateur pourra explorer facilement des restaurants autour de lui ou dans une zone choisie. L’accent est mis sur la simplicité de recherche.
-2. Découvrir des activités locales
-L’application proposera deux types d’activités :
-Activités typiquement locales : visites culturelles, monuments, musées, expériences régionales, lieux emblématiques.
+[Version française](README.fr.md)
 
+DailyTrip is a web app to plan a day out: you pick a restaurant or an activity for each part of the day (morning, lunch, afternoon, dinner, evening), and the app shows the route on a map with walking times. An AI model (Llama 3.2 3B) can suggest activities or fill an empty slot with something close to the rest of your day.
 
-Activités de divertissement : cinéma, bowling, parcs, bars, escape games, etc.
-Cette double approche permettra de répondre à l’ensemble des goûts des utilisateurs.
-3. Création d’un programme de journée
-La fonctionnalité centrale consistera à générer un programme personnalisé de journée :
-L’utilisateur définit les moments clés de sa journée (matin, déjeuner, après-midi, dîner, soirée).
-Pour chaque moment, il pourra choisir un restaurant ou une activité.
+This was a school team project, built in a very short time. The result is not the app we had in mind at the start: several features are incomplete and the interface is basic. The interesting part is the AI integration. The model does not go through an external API like ChatGPT: it runs directly on our server, and the Java back-end queries it to generate suggestions that fit the day's program.
 
+I worked mostly on the Vue.js front-end and on the back-end API, and helped a bit with the AI integration. I also did the deployment afterwards.
 
-Après chaque choix, l’application pourra suggérer des options complémentaires compatibles et proches géographiquement, facilitant la fluidité de la journée.
-A la place d’utiliser les filtres une recherche automatique sera disponible, l’utilisateur décrit textuellement  l’activité qu’il souhaite faire et une IA suggérera des activités compatibles avec la demande.
+Demo: https://dailytrip-anais.vercel.app
 
-4. Partage et export d’un programme
-L’application offrira deux modes de partage complémentaires :
-Export en PDF : possibilité de générer un document clair et structuré qui retrace l’ensemble du programme de la journée. Idéal pour l’imprimer, le garder sous la main ou le partager facilement par mail ou messagerie.
+The model runs on our own server without a GPU, so AI suggestions are slow (between 10 and 45 seconds). If the server was asleep, the first load can take a few minutes.
 
+## Stack
 
-Partage par lien : génération d’un lien unique permettant d’ouvrir le programme directement dans l’éditeur. Cette option offre la possibilité à une autre personne de consulter, modifier ou compléter la journée, facilitant ainsi l’organisation collaborative.
+- Front-end: Vue 3, TypeScript, Vite, Bootstrap, Leaflet
+- Back-end: Java 25, Spring Boot, jOOQ, H2
+- AI: Llama 3.2 3B Instruct with llama.cpp
+- APIs: OpenRouteService (walking routes, geocoding), OpenStreetMap (map)
+- Hosting: Vercel (front), Hugging Face Spaces with Docker (back + model)
 
+## Running it locally
 
-# Fonctionnalité Whaou
-Lors de la création d’un programme de journée, l’utilisateur pourra s’appuyer sur l’IA pour compléter automatiquement un moment laissé libre.
-Par exemple, si l’utilisateur a déjà prévu un déjeuner au restaurant à midi et une session de karting à 18h, il pourra indiquer qu’il souhaite ajouter une activité entre les deux, sans forcément savoir laquelle. L’IA prend alors le relais pour lui proposer une activité adaptée et compatible.
-Proximité géographique : l’IA privilégiera les lieux situés entre les deux activités déjà planifiées, pour éviter des trajets trop longs
-Originalité : l’IA évitera de proposer une activité déjà sélectionnée auparavant dans la même journée.
-Compatibilité avec le reste du programme : l’activité sera cohérente avec l’ambiance de la journée.
+Back-end (Java 25):
 
+```bash
+cd back
+export OPENROUTE_API_KEY=your_key   # optional, without it walking times are estimated
+./mvnw spring-boot:run
+```
+
+The first start downloads the model (about 2 GB) and fills the database, so it takes a few minutes. The `llama-cli` binaries in the repo only work on Linux x86-64. On Mac or Windows, use Docker:
+
+```bash
+docker build -t dailytrip-back deploy/huggingface
+docker run -p 8080:7860 -e OPENROUTE_API_KEY=your_key dailytrip-back
+```
+
+Front-end (Node 20.19+):
+
+```bash
+cd front
+npm install
+npm run dev
+```
+
+The front-end calls `http://localhost:8080/api` by default. For another back-end, set `VITE_API_URL`.
+
+## Known limitations
+
+- The AI is slow on CPU. A GPU or a smaller model would help.
+- The database is rebuilt every time the server restarts.
+- Sharing a program by link and PDF export are not finished.
+
+More details in the [technical documentation](Documentation%20Technique.pdf) and the [user guide](documentationUtilisateur.pdf) (in French).
