@@ -1,12 +1,20 @@
 package com.uge.dailytrip.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.uge.dailytrip.util.EnvironmentSetup;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -19,8 +27,15 @@ import java.util.regex.Pattern;
 ///     Service qui interroge le LLM (Llama 3.2 3B) en local
 /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// /// ///
 ///
-/// Pour chaque question, on lance le programme llama-cli en mode "single-turn" :
-/// il charge le modèle, répond à UNE question, puis s'arrête.
+/// Deux façons d'interroger le modèle :
+///
+/// 1. Avec llama-server (en production, dans Docker) : si la variable d'environnement
+///    DAILYTRIP_LLAMA_SERVER_URL est définie (ex. http://127.0.0.1:8081), on envoie la question
+///    en HTTP au serveur officiel de llama.cpp. Il garde le modèle chargé en mémoire en
+///    permanence : pas de temps de chargement à chaque question, et une réponse JSON propre.
+///
+/// 2. Avec llama-cli (en local, par défaut) : pour chaque question, on lance llama-cli en mode
+///    "single-turn" : il charge le modèle, répond à UNE question, puis s'arrête.
 ///
 /// Pourquoi ne pas garder un seul llama-cli ouvert en mode conversation ?
 /// - on ne savait pas où s'arrêtait une réponse (on coupait à la première ligne vide,
@@ -28,8 +43,7 @@ import java.util.regex.Pattern;
 /// - la conversation gardait l'historique de toutes les questions : le modèle relisait
 ///   un contexte de plus en plus long, devenait plus lent, et était influencé par les
 ///   questions des autres utilisateurs.
-/// Recharger le modèle coûte peu : le fichier reste en cache mémoire du système après
-/// le premier chargement.
+/// Dans les deux modes, chaque question est indépendante (pas d'historique partagé).
 @Service
 public final class AiService {
 
@@ -42,6 +56,11 @@ public final class AiService {
     private static final long TIMEOUT_SECONDS = Long.parseLong(Objects.requireNonNullElse(System.getenv("DAILYTRIP_AI_TIMEOUT_SECONDS"), "300"));
     /// Marqueur écrit par llama-cli à la fin de sa réponse
     private static final String END_OF_TEXT = "[end of text]";
+    /// Adresse de llama-server (null = mode llama-cli)
+    private static final String LLAMA_SERVER_URL = System.getenv("DAILYTRIP_LLAMA_SERVER_URL");
+
+    private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     /// Une seule génération à la fois : le modèle utilise déjà tous les coeurs alloués,
     /// en lancer plusieurs en parallèle les ralentirait toutes. Les autres requêtes attendent leur tour
@@ -52,6 +71,14 @@ public final class AiService {
     public String generateResponse(String prompt) {
         Objects.requireNonNull(prompt);
         System.out.println("[AiService] -> Nouvelle requête IA");
+
+        if (LLAMA_SERVER_URL != null) {
+            // llama-server met lui-même les requêtes en file d'attente : pas besoin du sémaphore
+            long start = System.currentTimeMillis();
+            String answer = askLlamaServer(prompt);
+            System.out.println("[AiService] -> Réponse (llama-server) obtenue en " + (System.currentTimeMillis() - start) + " ms");
+            return answer;
+        }
 
         try {
             oneAtATime.acquire();
@@ -67,6 +94,39 @@ public final class AiService {
         } finally {
             oneAtATime.release();
         }
+    }
+
+    /// Envoie la question à llama-server, avec le même format que l'API d'OpenAI
+    /// (POST /v1/chat/completions), et renvoie le texte de la réponse
+    private String askLlamaServer(String prompt) {
+        try {
+            String body = objectMapper.writeValueAsString(Map.of(
+                    "messages", List.of(Map.of("role", "user", "content", prompt))
+            ));
+            HttpRequest request = HttpRequest.newBuilder(URI.create(LLAMA_SERVER_URL + "/v1/chat/completions"))
+                    .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new RuntimeException("[AiService] -> llama-server a répondu " + response.statusCode() + " : " + response.body());
+            }
+            return extractServerAnswer(objectMapper.readTree(response.body()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("[AiService] -> Requête interrompue", e);
+        } catch (IOException e) {
+            // HttpTimeoutException est une IOException : délai dépassé ou serveur injoignable
+            throw new RuntimeException("[AiService] -> Erreur de communication avec llama-server : " + e.getMessage(), e);
+        }
+    }
+
+    /// Récupère le texte dans la réponse JSON de llama-server :
+    /// {"choices": [{"message": {"role": "assistant", "content": "la réponse"}}], ...}
+    static String extractServerAnswer(JsonNode json) {
+        Objects.requireNonNull(json);
+        return json.path("choices").path(0).path("message").path("content").asText("").strip();
     }
 
     /// Lance llama-cli pour une question et renvoie tout ce qu'il a écrit sur sa sortie standard

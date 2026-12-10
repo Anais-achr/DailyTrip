@@ -1,5 +1,6 @@
 package com.uge.dailytrip.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,5 +39,20 @@ class AiServiceExtractAnswerTest {
         String output = "user\n\nqassistant\n\n```json\n[{\"name\": \"Louvre\"}]\n``` [end of text]";
 
         assertEquals("[{\"name\": \"Louvre\"}]", AiService.cleanJsonList(AiService.extractAnswer(output, prompt)));
+    }
+
+    /// Réponse au format de llama-server (/v1/chat/completions)
+    @Test
+    void extractsAnswerFromLlamaServerJson() throws Exception {
+        String body = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\" [\\\"Louvre\\\"]\\n\"}}]}";
+        var json = new ObjectMapper().readTree(body);
+
+        assertEquals("[\"Louvre\"]", AiService.extractServerAnswer(json));
+    }
+
+    /// Réponse inattendue : on renvoie une chaîne vide (le contrôleur renvoie alors une erreur propre)
+    @Test
+    void returnsEmptyWhenServerJsonHasNoChoices() throws Exception {
+        assertEquals("", AiService.extractServerAnswer(new ObjectMapper().readTree("{\"error\":\"oops\"}")));
     }
 }
